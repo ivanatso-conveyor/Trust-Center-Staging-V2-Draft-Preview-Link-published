@@ -3,7 +3,7 @@ name: Deploy to GitHub Pages
 on:
   push:
     branches:
-      - explore/section-disabled-preview-layout
+      - main
 
 permissions:
   contents: read
@@ -34,7 +34,7 @@ jobs:
       - name: Build
         working-directory: trust-center
         env:
-          VITE_BASE_PATH: /Trust-Center-Staging-V1-Cursor-to-Claude-Import/
+          VITE_BASE_PATH: /Trust-Center-Staging-V2-Draft-Preview-Link-published/
         run: npm run build
 
       - uses: actions/configure-pages@v5
