@@ -5,7 +5,7 @@
  * Figma: Trust Center Vision HQ > Trust Center preview > Company identity
  */
 import type { ReactNode } from 'react';
-import { useDesigner } from '../../context/DesignerContext';
+import { getDesignerTrustCenterPresentation, useDesigner } from '../../context/DesignerContext';
 import { useTrustCenterSectionEdit } from '../../contexts/TrustCenterSectionEditContext';
 import { useTrustCenterCopy } from '../../hooks/useTrustCenterCopy';
 import { mergeCompanyProfile } from '../../utils/companyProfileMerge';
@@ -21,6 +21,8 @@ export default function IdentitySection() {
   const { enabled, previewMode, onSectionEdit } = useTrustCenterSectionEdit();
   const quickLinks = mergeQuickLinks(copy.identity, state.savedQuickLinks);
   const companyProfile = mergeCompanyProfile(copy.identity, state.savedCompanyProfile);
+  const presentation = getDesignerTrustCenterPresentation(state);
+  const quickLinksVisible = presentation.sectionVisibility['quick-links'] !== false;
   const bodyParts = companyProfile.bodySummary.split(TRUST_EMAIL);
 
   return (
@@ -76,47 +78,49 @@ export default function IdentitySection() {
           </div>
         </TrustCenterEditableRegion>
 
-        <div className="w-[220px] shrink-0">
-          <TrustCenterEditableRegion
-            sectionId="quick-links"
-            enabled={enabled}
-            previewMode={previewMode}
-            publishedOverlay="pencil-only"
-            onEditClick={onSectionEdit}
-            className="min-w-0"
-          >
-            <div className="overflow-hidden rounded border border-primary-400 bg-white p-5">
-              <h3
-                className="mb-2 text-xs uppercase tracking-[0.24px] text-primary-700"
-                style={{ fontFamily: "'Neue Montreal', sans-serif", fontWeight: 500 }}
-              >
-                {copy.identity.quickLinksTitle}
-              </h3>
-              <div className="mt-3 flex flex-col gap-3">
-                <QuickLink
-                  href={quickLinks.home.url}
-                  icon={<MaterialIcon symbol="link" size={18} color="var(--color-link-400)" />}
-                  label={quickLinks.home.display}
-                />
-                <QuickLink
-                  href={quickLinks.privacy.url}
-                  icon={<MaterialIcon symbol="link" size={18} color="var(--color-link-400)" />}
-                  label={quickLinks.privacy.display}
-                />
-                <QuickLink
-                  href={quickLinks.status.url}
-                  icon={<MaterialIcon symbol="link" size={18} color="var(--color-link-400)" />}
-                  label={quickLinks.status.display}
-                />
-                <QuickLink
-                  href={quickLinks.vuln.url}
-                  icon={<MaterialIcon symbol="pest_control" size={18} color="var(--color-link-400)" />}
-                  label={quickLinks.vuln.display}
-                />
+        {quickLinksVisible && (
+          <div className="w-[220px] shrink-0">
+            <TrustCenterEditableRegion
+              sectionId="quick-links"
+              enabled={enabled}
+              previewMode={previewMode}
+              publishedOverlay="pencil-only"
+              onEditClick={onSectionEdit}
+              className="min-w-0"
+            >
+              <div className="overflow-hidden rounded border border-primary-400 bg-white p-5">
+                <h3
+                  className="mb-2 text-xs uppercase tracking-[0.24px] text-primary-700"
+                  style={{ fontFamily: "'Neue Montreal', sans-serif", fontWeight: 500 }}
+                >
+                  {copy.identity.quickLinksTitle}
+                </h3>
+                <div className="mt-3 flex flex-col gap-3">
+                  <QuickLink
+                    href={quickLinks.home.url}
+                    icon={<MaterialIcon symbol="link" size={18} color="var(--color-link-400)" />}
+                    label={quickLinks.home.display}
+                  />
+                  <QuickLink
+                    href={quickLinks.privacy.url}
+                    icon={<MaterialIcon symbol="link" size={18} color="var(--color-link-400)" />}
+                    label={quickLinks.privacy.display}
+                  />
+                  <QuickLink
+                    href={quickLinks.status.url}
+                    icon={<MaterialIcon symbol="link" size={18} color="var(--color-link-400)" />}
+                    label={quickLinks.status.display}
+                  />
+                  <QuickLink
+                    href={quickLinks.vuln.url}
+                    icon={<MaterialIcon symbol="pest_control" size={18} color="var(--color-link-400)" />}
+                    label={quickLinks.vuln.display}
+                  />
+                </div>
               </div>
-            </div>
-          </TrustCenterEditableRegion>
-        </div>
+            </TrustCenterEditableRegion>
+          </div>
+        )}
       </div>
     </div>
   );

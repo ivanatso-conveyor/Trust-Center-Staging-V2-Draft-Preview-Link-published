@@ -37,6 +37,8 @@ const PUBLISHED_LIVE_EDIT_SECTION_IDS: readonly EditableTrustSectionId[] = ['pro
 
 interface TrustCenterContentProps {
   standalone?: boolean;
+  /** Designer right-panel tab. When 'draft' with no draft, the preview is view-only (no pencils). */
+  workspaceTab?: 'draft' | 'published';
 }
 
 function buildRenderPlan(order: readonly string[]): LayoutSectionId[] {
@@ -45,7 +47,7 @@ function buildRenderPlan(order: readonly string[]): LayoutSectionId[] {
   );
 }
 
-export default function TrustCenterContent({ standalone = false }: TrustCenterContentProps) {
+export default function TrustCenterContent({ standalone = false, workspaceTab }: TrustCenterContentProps) {
   const [editSection, setEditSection] = useState<EditableTrustSectionId | null>(null);
   const { state, openDraftWorkspaceFromPublishedPreview, reorderSections } = useDesigner();
   /** Preview-side DnD (draft mode only). Indices are into the rendered `plan`. */
@@ -75,8 +77,13 @@ export default function TrustCenterContent({ standalone = false }: TrustCenterCo
 
   const plan = buildRenderPlan(sectionOrder).filter((id) => show(id));
 
-  /** DnD is only offered in the designer's draft preview; public page and published preview stay static. */
-  const canReorder = !standalone && state.previewMode === 'draft';
+  /**
+   * DnD is offered in the designer whenever the user is on the Draft right-panel tab,
+   * including the empty-draft state (drag is the one allowed edit there; first drop
+   * auto-creates the draft via patchActiveDraft). Published preview and standalone stay static.
+   */
+  const canReorder =
+    !standalone && (state.previewMode === 'draft' || workspaceTab === 'draft');
 
   const clearDrag = useCallback(() => {
     setDraggingPlanIndex(null);
@@ -122,12 +129,17 @@ export default function TrustCenterContent({ standalone = false }: TrustCenterCo
   );
 
   const sectionEditValue = useMemo(
-    () => ({
-      enabled: !standalone,
-      previewMode: standalone ? ('published' as const) : state.previewMode,
-      onSectionEdit,
-    }),
-    [standalone, state.previewMode, onSectionEdit],
+    () => {
+      // When user is on the Draft right-panel tab with no draft, the preview is view-only.
+      // No hover pencils; edits must come from the right panel controls (which auto-create the draft).
+      const draftTabNoDraft = workspaceTab === 'draft' && state.drafts.length === 0;
+      return {
+        enabled: !standalone && !draftTabNoDraft,
+        previewMode: standalone ? ('published' as const) : state.previewMode,
+        onSectionEdit,
+      };
+    },
+    [standalone, workspaceTab, state.previewMode, state.drafts.length, onSectionEdit],
   );
 
   const renderSection = (id: LayoutSectionId) => {

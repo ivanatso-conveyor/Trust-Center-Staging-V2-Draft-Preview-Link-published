@@ -201,6 +201,17 @@
   }
 }
 
+/**
+ * Draft-started toast: fades in, holds, fades out.
+ * Triggered when a draft auto-creates from the user's first stageable edit.
+ */
+@keyframes fadeInOut {
+  0% { opacity: 0; transform: translate(-50%, -8px); }
+  10% { opacity: 1; transform: translate(-50%, 0); }
+  85% { opacity: 1; transform: translate(-50%, 0); }
+  100% { opacity: 0; transform: translate(-50%, -4px); }
+}
+
 /** Font Awesome row icons in Customize Layout — size follows --layout-customize-row-icon-size */
 .right-panel-layout-row-icon {
   display: block;

@@ -38,7 +38,10 @@
  * | Labels | Title Case headings; caps mainly for status pills |
  */
 
-import { Fragment, useEffect, useMemo, useRef, useState } from 'react';
+import { Fragment, useEffect, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent } from 'react';
+import { createPortal } from 'react-dom';
+import { computeDraftDiff } from '../../utils/draftDiff';
+import TrustCenterModalBackdrop from '../TrustCenter/TrustCenterModalBackdrop';
 import { FontAwesomeIcon } from '@fortawesome/react-fontawesome';
 import { faEye, faEyeSlash, faGripLines, faLink, faPlus } from '@fortawesome/free-solid-svg-icons';
 import { getPublishedPresentation, useDesigner } from '../../context/DesignerContext';
@@ -58,7 +61,7 @@ import {
 } from '../../constants/previewLocale';
 import { uiAssets } from '../../constants/uiAssets';
 import { icons } from '../../constants/icons';
-import { ChevronDown, ChevronUp, ExternalLink, ImageIcon, Info, MoreHorizontal, MoreVertical, Pencil, Plus, Trash2 } from 'lucide-react';
+import { ChevronDown, ChevronUp, Copy, ExternalLink, ImageIcon, Info, MoreHorizontal, MoreVertical, Pencil, Plus, Trash2 } from 'lucide-react';
 import { normalizeTrustCenterImagery, type SavedTrustCenterImagery } from '../../utils/trustCenterImageryMerge';
 import CompanyProfileModal from '../TrustCenter/CompanyProfileModal';
 import QuickLinksSettingsModal from '../TrustCenter/QuickLinksSettingsModal';
@@ -77,6 +80,7 @@ import AddProductModal from '../TrustCenter/AddProductModal';
 import NewVideoResourceModal from '../TrustCenter/NewVideoResourceModal';
 import DocumentsSearchModal from '../TrustCenter/DocumentsSearchModal';
 import NewAnnouncementModal from '../TrustCenter/NewAnnouncementModal';
+import ShareViaInviteModal from '../TrustCenter/ShareViaInviteModal';
 import { ReviewingProductFilterProvider } from '../../contexts/ReviewingProductFilterContext';
 import TrustCenterAgentConfigurationSection from './TrustCenterAgentConfigurationSection';
 
@@ -131,6 +135,19 @@ export default function RightPanel({ workspaceTab, onWorkspaceTabChange }: Right
     }
   }, [state.publishedSnapshot]);
 
+  // Toast: announce when a draft auto-creates from the user's first edit (drafts.length 0 -> 1).
+  const prevDraftsCountRef = useRef(state.drafts.length);
+  const [draftStartedToast, setDraftStartedToast] = useState(false);
+  useEffect(() => {
+    if (prevDraftsCountRef.current === 0 && state.drafts.length === 1) {
+      setDraftStartedToast(true);
+      const t = window.setTimeout(() => setDraftStartedToast(false), 2500);
+      prevDraftsCountRef.current = state.drafts.length;
+      return () => window.clearTimeout(t);
+    }
+    prevDraftsCountRef.current = state.drafts.length;
+  }, [state.drafts.length]);
+
   const switchWorkspaceTab = (tab: 'draft' | 'published') => {
     onWorkspaceTabChange(tab);
     if (tab === 'published') {
@@ -141,6 +158,23 @@ export default function RightPanel({ workspaceTab, onWorkspaceTabChange }: Right
   };
 
   return (
+    <>
+      {draftStartedToast && typeof document !== 'undefined'
+        ? createPortal(
+            <div
+              role="status"
+              aria-live="polite"
+              style={{ animation: 'fadeInOut 2.5s ease-out forwards' }}
+              className="pointer-events-none fixed left-1/2 top-16 z-[300]"
+            >
+              <div className="pointer-events-auto flex items-center gap-2 rounded-full bg-primary-900 px-4 py-2 text-xs font-medium text-white shadow-lg">
+                <span className="h-1.5 w-1.5 rounded-full bg-brand-400" aria-hidden />
+                Draft started
+              </div>
+            </div>,
+            document.body,
+          )
+        : null}
     <div className="flex h-full min-h-0 w-[360px] shrink-0 flex-col self-stretch border-l border-primary-400 bg-white">
       {workspaceTab === 'draft' ? (
         <>
@@ -154,14 +188,7 @@ export default function RightPanel({ workspaceTab, onWorkspaceTabChange }: Right
             id="draft-editor-settings"
             className="min-h-0 flex-1 overflow-x-hidden overflow-y-auto"
           >
-            <div
-              className={
-                state.drafts.length === 0
-                  ? 'pointer-events-none select-none opacity-40'
-                  : undefined
-              }
-              aria-disabled={state.drafts.length === 0 ? true : undefined}
-            >
+            <div>
               <CustomizeLayoutSection
                 sectionOrder={state.sectionOrder}
                 sectionVisibility={state.sectionVisibility}
@@ -193,9 +220,11 @@ export default function RightPanel({ workspaceTab, onWorkspaceTabChange }: Right
               <DesignerWorkspaceTabList value={workspaceTab} onChange={switchWorkspaceTab} />
             </div>
             <div className="bg-primary-100 px-5 py-3">
-              <h4 className="mb-1 text-sm font-medium text-primary-800">Active Trust Centers</h4>
-              <p className="text-xs leading-relaxed text-primary-700">
-                View currently active Trust Centers. Toggle the trust center on/off to move from Live link back to a preview link.
+              <h4 className="text-sm font-medium text-primary-800">Active Trust Center</h4>
+              <p className="mt-1 text-xs leading-relaxed text-primary-600">
+                {LANGUAGE_MENU.some((item) => getPublishedPresentation(state).localeLive[item.locale])
+                  ? 'Live to visitors. To remove URL visibility, toggle off to return to pre-launch link.'
+                  : 'Pre-launch Trust Center. Toggle on to publish a branded URL visible to visitors.'}
               </p>
             </div>
             <div className="bg-primary-100">
@@ -208,6 +237,7 @@ export default function RightPanel({ workspaceTab, onWorkspaceTabChange }: Right
         </>
       )}
     </div>
+    </>
   );
 }
 
@@ -261,189 +291,483 @@ function DesignerWorkspaceTabList({
   );
 }
 
+/** "Publish to..." split-style dropdown for the staging card. Disabled in empty state. */
+function PublishDropdownButton({ disabled = false }: { disabled?: boolean }) {
+  const { state, isActiveDraftDirty } = useDesigner();
+  const [menuOpen, setMenuOpen] = useState(false);
+  const [confirmOpen, setConfirmOpen] = useState<null | { goLive: boolean }>(null);
+  const isDisabled = disabled || !isActiveDraftDirty || state.drafts.length === 0;
+
+  const onPick = (goLive: boolean) => {
+    setMenuOpen(false);
+    setConfirmOpen({ goLive });
+  };
+
+  return (
+    <span className="relative inline-flex shrink-0">
+      <button
+        type="button"
+        disabled={isDisabled}
+        aria-haspopup="menu"
+        aria-expanded={menuOpen}
+        onClick={() => setMenuOpen((v) => !v)}
+        className="inline-flex items-center gap-1.5 rounded-[3px] bg-brand-400 px-2.5 py-1 text-xs font-semibold text-white shadow-[0px_1px_3px_0px_rgba(0,0,0,0.05)] transition-colors hover:bg-brand-600 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-400/40 disabled:cursor-not-allowed disabled:bg-brand-400/50 disabled:text-white disabled:shadow-none"
+      >
+        <span>Publish to</span>
+        <ChevronDown size={12} strokeWidth={2.5} aria-hidden />
+      </button>
+      {menuOpen ? (
+        <>
+          <div className="fixed inset-0 z-40" onClick={() => setMenuOpen(false)} />
+          <div
+            role="menu"
+            className="absolute right-0 top-full z-50 mt-1 w-[260px] overflow-hidden rounded-md border border-primary-400 bg-white py-1 shadow-lg"
+          >
+            <button
+              type="button"
+              role="menuitem"
+              className="flex w-full items-start gap-2 px-3 py-2 text-left text-xs text-primary-800 hover:bg-primary-100"
+              onClick={() => onPick(false)}
+            >
+              <span className="flex flex-col">
+                <span className="font-medium">Publish to pre-launch link</span>
+                <span className="text-[11px] font-normal leading-snug text-primary-600">
+                  Save changes to the shareable pre-launch link only, pr-3348.preview.chq.
+                </span>
+              </span>
+            </button>
+            <button
+              type="button"
+              role="menuitem"
+              className="flex w-full items-start gap-2 px-3 py-2 text-left text-xs text-primary-800 hover:bg-primary-100"
+              onClick={() => onPick(true)}
+            >
+              <span className="flex flex-col">
+                <span className="font-medium">Publish live</span>
+                <span className="text-[11px] font-normal leading-snug text-primary-600">
+                  Save changes and publish a branded URL visible to visitors, trust.mediacore.com.
+                </span>
+              </span>
+            </button>
+          </div>
+        </>
+      ) : null}
+      {confirmOpen ? (
+        <PublishConfirmModal
+          goLive={confirmOpen.goLive}
+          onClose={() => setConfirmOpen(null)}
+        />
+      ) : null}
+    </span>
+  );
+}
+
+/** Confirmation modal for "Publish to preview link" / "Publish live" with diff list and changelog input. */
+function PublishConfirmModal({ goLive, onClose }: { goLive: boolean; onClose: () => void }) {
+  const { state, publishActiveDraft } = useDesigner();
+  const [changelogNote, setChangelogNote] = useState('');
+  const activeDraft = state.drafts.find((d) => d.id === state.activeDraftId);
+  const draftChanges = useMemo(() => {
+    if (!activeDraft) return [];
+    return computeDraftDiff(activeDraft.payload, state.publishedSnapshot);
+  }, [activeDraft, state.publishedSnapshot]);
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onClose();
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [onClose]);
+
+  if (typeof document === 'undefined') return null;
+
+  const title = goLive ? 'Publish live?' : 'Publish to pre-launch link?';
+  const subtitle = goLive
+    ? 'Saves changes and publishes a branded URL visible to visitors.'
+    : 'Saves changes to the sharable pre-launch link only. Visitor visibility is unchanged.';
+  const confirmLabel = goLive ? 'Publish live' : 'Publish to pre-launch link';
+  const PRELAUNCH_URL = 'https://pr-3348.preview.chq';
+  const [linkCopied, setLinkCopied] = useState(false);
+  const copyPrelaunchLink = () => {
+    if (typeof navigator !== 'undefined' && navigator.clipboard) {
+      navigator.clipboard.writeText(PRELAUNCH_URL).catch(() => {});
+    }
+    setLinkCopied(true);
+    window.setTimeout(() => setLinkCopied(false), 1500);
+  };
+
+  return createPortal(
+    <div className="fixed inset-0 z-[200]">
+      <TrustCenterModalBackdrop onClose={onClose} />
+      <div className="pointer-events-none absolute inset-0 flex items-center justify-center p-4">
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="publish-confirm-title"
+          className="pointer-events-auto w-full max-w-md rounded-lg border border-primary-400 bg-white p-6 shadow-xl"
+        >
+          <h2 id="publish-confirm-title" className="mb-1 text-base font-semibold text-primary-800">
+            {title}
+          </h2>
+          <p className="mb-4 text-xs leading-relaxed text-primary-700">{subtitle}</p>
+
+          {draftChanges.length > 0 ? (
+            <div className="mb-4">
+              <p className="mb-1.5 text-xs font-medium text-primary-800">Changes in {activeDraft?.name || 'this draft'}:</p>
+              <ul className="space-y-1 text-xs font-medium leading-relaxed text-primary-700">
+                {draftChanges.map((entry) => (
+                  <li key={entry.id} className="flex items-center gap-2">
+                    <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-primary-500" aria-hidden />
+                    <span>{entry.label}</span>
+                  </li>
+                ))}
+              </ul>
+            </div>
+          ) : (
+            <p className="mb-4 text-sm text-primary-600">No differences from the published version.</p>
+          )}
+
+          {!goLive ? (
+            <div className="mb-4">
+              <p className="mb-1.5 text-xs font-medium text-primary-800">Pre-launch link</p>
+              <div className="flex items-center gap-2 rounded-md border border-primary-400 bg-primary-100 px-3 py-2">
+                <span className="min-w-0 flex-1 truncate text-xs text-primary-800">{PRELAUNCH_URL}</span>
+                <button
+                  type="button"
+                  onClick={copyPrelaunchLink}
+                  className="inline-flex shrink-0 items-center gap-1.5 rounded border border-primary-400 bg-white px-2 py-1 text-[11px] font-medium text-primary-700 transition-colors hover:bg-primary-100"
+                  aria-label="Copy pre-launch link"
+                >
+                  <Copy size={11} strokeWidth={2} aria-hidden />
+                  {linkCopied ? 'Copied' : 'Copy'}
+                </button>
+              </div>
+            </div>
+          ) : null}
+
+          <div className="mb-4">
+            <label htmlFor="publish-confirm-changelog" className="mb-1.5 block text-xs font-medium text-primary-800">
+              Changelog note <span className="font-normal text-primary-500">(optional)</span>
+            </label>
+            <textarea
+              id="publish-confirm-changelog"
+              className="w-full rounded border border-primary-400 px-3 py-2 text-xs text-primary-800 placeholder-primary-500 focus:border-link-400 focus:outline-none focus:ring-1 focus:ring-link-400"
+              rows={3}
+              placeholder="Describe what changed and why..."
+              value={changelogNote}
+              onChange={(e) => setChangelogNote(e.target.value)}
+            />
+          </div>
+
+          <div className="flex justify-end gap-2">
+            <button
+              type="button"
+              className="rounded border border-primary-400 px-3 py-1.5 text-sm font-medium text-primary-800 hover:bg-primary-100"
+              onClick={onClose}
+            >
+              Cancel
+            </button>
+            <button
+              type="button"
+              className="rounded bg-brand-400 px-3 py-1.5 text-sm font-medium text-white hover:bg-brand-600"
+              onClick={() => {
+                publishActiveDraft(changelogNote, { goLive });
+                onClose();
+              }}
+            >
+              {confirmLabel}
+            </button>
+          </div>
+        </div>
+      </div>
+    </div>,
+    document.body,
+  );
+}
+
 function DraftStagingSection() {
-  const { state, setPreviewMode, selectDraft, createDraft, renameDraft, deleteDraft } = useDesigner();
+  const { state, setPreviewMode, selectDraft, renameDraft, deleteDraft } = useDesigner();
   const [editingDraftId, setEditingDraftId] = useState<string | null>(null);
   const [editingName, setEditingName] = useState('');
-  const atDraftLimit = state.drafts.length >= MAX_DESIGNER_DRAFTS;
 
   if (state.drafts.length === 0) {
     return (
       <div className="space-y-3 border-b border-primary-400 bg-primary-100 px-5 py-4">
-          <div className="flex items-center justify-between gap-3">
-            <p className="text-sm font-medium text-primary-800">Create Draft</p>
-            <span className="group/create-draft relative shrink-0">
-              <button
-                type="button"
-                className="inline-flex items-center justify-center rounded-[3px] border border-primary-400 bg-white p-1.5 text-primary-700 shadow-[0px_1px_3px_0px_rgba(0,0,0,0.05)] transition-colors hover:bg-primary-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary-800/20 active:bg-primary-200/80"
-                aria-label="Create new draft"
-                onClick={() => createDraft()}
-              >
-                <FontAwesomeIcon icon={faPlus} className="text-xs" aria-hidden />
-              </button>
-              <span role="tooltip" className="pointer-events-none absolute right-0 top-full z-50 mt-1 hidden w-max max-w-[160px] group-hover/create-draft:block">
-                <span className="block rounded-[3px] bg-primary-900 px-2.5 py-1.5 text-xs font-medium leading-snug text-white">Create New Draft</span>
-                <span className="absolute -top-[3px] right-2 h-0 w-0 border-x-[4px] border-b-[4px] border-x-transparent border-b-primary-900" aria-hidden />
-              </span>
-            </span>
-          </div>
-          <p className="text-xs leading-relaxed text-primary-700">
-            Create a draft to branch from the published Trust Center, then publish when visitors should see your
-            updates.
-          </p>
+        <div className="flex items-center justify-between gap-3">
+          <p className="text-sm font-medium text-primary-800">Drafted changes</p>
+          <PublishDropdownButton disabled />
+        </div>
+        <p className="text-xs leading-relaxed text-primary-700">
+          No drafted changes. Start by editing below.
+        </p>
         {state.previewLocale !== 'en' ? (
           <p className="text-[11px] leading-snug text-primary-600">
-            You are previewing Trust Center copy in{' '}
-            <span className="font-medium text-primary-800">{previewLocaleLabel(state.previewLocale)}</span>. Staged
-            chrome applies the same across locales here.
+            You are previewing copy in{' '}
+            <span className="font-medium text-primary-800">{previewLocaleLabel(state.previewLocale)}</span>.
           </p>
         ) : null}
       </div>
     );
   }
+  // Active draft branch (one draft exists)
+  return (
+    <DraftStagingSectionWithDraft
+      state={state}
+      editingDraftId={editingDraftId}
+      setEditingDraftId={setEditingDraftId}
+      editingName={editingName}
+      setEditingName={setEditingName}
+      setPreviewMode={setPreviewMode}
+      selectDraft={selectDraft}
+      renameDraft={renameDraft}
+      deleteDraft={deleteDraft}
+    />
+  );
+}
 
+function DraftStagingSectionWithDraft({
+  state,
+  editingDraftId,
+  setEditingDraftId,
+  editingName,
+  setEditingName,
+  setPreviewMode,
+  selectDraft,
+  renameDraft,
+  deleteDraft,
+}: {
+  state: ReturnType<typeof useDesigner>['state'];
+  editingDraftId: string | null;
+  setEditingDraftId: (id: string | null) => void;
+  editingName: string;
+  setEditingName: (s: string) => void;
+  setPreviewMode: (m: 'draft' | 'published') => void;
+  selectDraft: (id: string) => void;
+  renameDraft: (id: string, name: string) => void;
+  deleteDraft: (id: string) => void;
+}) {
   return (
     <div className="space-y-3 border-b border-primary-400 bg-primary-100 px-5 py-4">
-          <div className="flex items-center justify-between gap-3">
-            <p className="text-sm font-medium text-primary-800">Create Draft</p>
-            <span className="group/create-draft relative shrink-0">
-              <button
-                type="button"
-                disabled={atDraftLimit}
-                title={atDraftLimit ? 'Only one draft at a time' : undefined}
-                className="inline-flex items-center justify-center rounded-[3px] border border-primary-400 bg-white p-1.5 text-primary-700 shadow-[0px_1px_3px_0px_rgba(0,0,0,0.05)] transition-colors hover:bg-primary-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary-800/20 active:bg-primary-200/80 disabled:pointer-events-none disabled:opacity-50"
-                aria-label={atDraftLimit ? 'Maximum number of drafts reached' : 'Create new draft'}
-                onClick={() => createDraft()}
-              >
-                <FontAwesomeIcon icon={faPlus} className="text-xs" aria-hidden />
-              </button>
-              <span role="tooltip" className="pointer-events-none absolute right-0 top-full z-50 mt-1 hidden w-max max-w-[160px] group-hover/create-draft:block">
-                <span className="block rounded-[3px] bg-primary-900 px-2.5 py-1.5 text-xs font-medium leading-snug text-white">
-                  {atDraftLimit ? 'Only one draft at a time' : 'Create New Draft'}
-                </span>
-                <span className="absolute -top-[3px] right-2 h-0 w-0 border-x-[4px] border-b-[4px] border-x-transparent border-b-primary-900" aria-hidden />
-              </span>
-            </span>
-          </div>
-          <p className="text-[11px] leading-snug text-primary-700">
-            Change content like layout, section visibility, brand colors, and fonts. Changes will auto-save.
-            Maximum 1 draft.
-          </p>
-
-          <div>
-            <p className="mb-1.5 text-xs font-medium text-primary-800">Drafts</p>
-            <ul className="space-y-2" role="list">
-              {state.drafts.map((d) => {
-                const isRowActive = d.id === state.activeDraftId;
-                const label = d.name;
-                const onlyDraft = state.drafts.length === 1;
-                const isEditing = editingDraftId === d.id;
-                return (
-                  <li key={d.id}>
-                    <div
-                      className={
-                        isRowActive
-                          ? 'rounded-md border border-brand-400 bg-white shadow-[0px_1px_3px_0px_rgba(0,0,0,0.06)]'
-                          : 'rounded-md border border-primary-400 bg-white'
-                      }
-                    >
-                      <div className="flex items-center gap-2 p-2.5">
-                        {isEditing ? (
-                          <input
-                            type="text"
-                            autoFocus
-                            className="min-w-0 flex-1 rounded border border-primary-400 bg-white px-1.5 py-0.5 text-xs font-medium text-primary-800 outline-none focus:border-link-400 focus:ring-1 focus:ring-link-400"
-                            value={editingName}
-                            onChange={(e) => setEditingName(e.target.value)}
-                            onBlur={() => {
-                              if (editingName.trim()) renameDraft(d.id, editingName);
-                              setEditingDraftId(null);
-                            }}
-                            onKeyDown={(e) => {
-                              if (e.key === 'Enter') {
-                                if (editingName.trim()) renameDraft(d.id, editingName);
-                                setEditingDraftId(null);
-                              }
-                              if (e.key === 'Escape') {
-                                setEditingDraftId(null);
-                              }
-                            }}
-                          />
-                        ) : (
-                          <button
-                            type="button"
-                            className="min-w-0 flex-1 cursor-text text-left text-xs font-medium leading-snug text-primary-800 underline-offset-2 transition-colors hover:text-primary-900 hover:underline"
-                            title="Click to rename"
-                            aria-label={`Rename ${label}`}
-                            onClick={() => {
-                              selectDraft(d.id);
-                              setEditingDraftId(d.id);
-                              setEditingName(d.name);
-                            }}
-                          >
-                            {label}
-                          </button>
-                        )}
-                        <div className="flex shrink-0 items-center gap-0.5">
-                          <span className="group/preview relative">
-                            <a
-                              href={`${import.meta.env.BASE_URL}trust-center`}
-                              target="_blank"
-                              rel="noreferrer"
-                              className="block rounded p-1.5 text-primary-600 transition-colors hover:bg-primary-100 hover:text-primary-900 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary-800/25"
-                              aria-label={`Open ${label} preview in new tab`}
-                              onClick={() => {
-                                selectDraft(d.id);
-                                setPreviewMode('draft');
-                              }}
-                            >
-                              <ExternalLink size={16} strokeWidth={2} aria-hidden />
-                            </a>
-                            <span
-                              role="tooltip"
-                              className="pointer-events-none absolute right-0 top-full z-50 mt-1 hidden w-max max-w-[180px] group-hover/preview:block"
-                            >
-                              <span className="block rounded-[3px] bg-primary-900 px-2.5 py-1.5 text-xs font-medium leading-snug text-white">
-                                Open preview in new tab
-                              </span>
-                              <span
-                                className="absolute -top-[3px] right-2 h-0 w-0 border-x-[4px] border-b-[4px] border-x-transparent border-b-primary-900"
-                                aria-hidden
-                              />
-                            </span>
-                          </span>
-                          <button
-                            type="button"
-                            className="rounded p-1.5 text-primary-600 transition-colors hover:bg-primary-100 hover:text-red-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary-800/25"
-                            title="Delete draft"
-                            aria-label={`Delete ${label}`}
-                            onClick={() => {
-                              if (
-                                onlyDraft &&
-                                !window.confirm('Remove this draft and return to published-only view?')
-                              ) {
-                                return;
-                              }
-                              if (
-                                !onlyDraft &&
-                                !window.confirm('Delete this draft? Unpublished changes on this branch will be lost.')
-                              ) {
-                                return;
-                              }
-                              deleteDraft(d.id);
-                            }}
-                          >
-                            <Trash2 size={16} strokeWidth={2} aria-hidden />
-                          </button>
-                        </div>
-                      </div>
-                    </div>
-                  </li>
-                );
-              })}
-            </ul>
-          </div>
+      <div className="flex items-center justify-between gap-3">
+        <p className="text-sm font-medium text-primary-800">Drafted changes</p>
+        <PublishDropdownButton />
       </div>
+      <ul className="space-y-2" role="list">
+        {state.drafts.map((d) => (
+          <DraftRow
+            key={d.id}
+            draft={d}
+            isActive={d.id === state.activeDraftId}
+            onlyDraft={state.drafts.length === 1}
+            isEditing={editingDraftId === d.id}
+            editingName={editingName}
+            setEditingDraftId={setEditingDraftId}
+            setEditingName={setEditingName}
+            setPreviewMode={setPreviewMode}
+            selectDraft={selectDraft}
+            renameDraft={renameDraft}
+            deleteDraft={deleteDraft}
+          />
+        ))}
+      </ul>
+    </div>
+  );
+}
+
+/** Compact draft row that mirrors the Published row pattern: header + click-to-expand body with changes list. */
+function DraftRow({
+  draft,
+  isActive,
+  onlyDraft,
+  isEditing,
+  editingName,
+  setEditingDraftId,
+  setEditingName,
+  setPreviewMode,
+  selectDraft,
+  renameDraft,
+  deleteDraft,
+}: {
+  draft: { id: string; name: string };
+  isActive: boolean;
+  onlyDraft: boolean;
+  isEditing: boolean;
+  editingName: string;
+  setEditingDraftId: (id: string | null) => void;
+  setEditingName: (s: string) => void;
+  setPreviewMode: (m: 'draft' | 'published') => void;
+  selectDraft: (id: string) => void;
+  renameDraft: (id: string, name: string) => void;
+  deleteDraft: (id: string) => void;
+}) {
+  const { state, revertDraftField } = useDesigner();
+  const publishedPresentation = getPublishedPresentation(state);
+  const diff = useMemo(() => {
+    const d = state.drafts.find((x) => x.id === draft.id);
+    return d ? computeDraftDiff(d.payload, publishedPresentation) : [];
+  }, [state.drafts, draft.id, publishedPresentation]);
+
+  const [detailOpen, setDetailOpen] = useState(true);
+  const [menuOpen, setMenuOpen] = useState(false);
+  const diffScrollRef = useRef<HTMLDivElement | null>(null);
+
+  // When the diff changes (added, removed, or updated), scroll the changes body
+  // to the bottom so the user gets a visible confirmation that the edit registered.
+  const diffSignature = diff.map((e) => e.id).join('|');
+  useEffect(() => {
+    const el = diffScrollRef.current;
+    if (!el) return;
+    el.scrollTo({ top: el.scrollHeight, behavior: 'smooth' });
+  }, [diffSignature]);
+
+  const startRename = () => {
+    selectDraft(draft.id);
+    setMenuOpen(false);
+    setEditingDraftId(draft.id);
+    setEditingName(draft.name);
+  };
+
+  const onDelete = () => {
+    setMenuOpen(false);
+    if (onlyDraft && !window.confirm('Remove this draft and return to published-only view?')) {
+      return;
+    }
+    if (!onlyDraft && !window.confirm('Delete this draft? Unpublished changes on this branch will be lost.')) {
+      return;
+    }
+    deleteDraft(draft.id);
+  };
+
+  return (
+    <li>
+      <div
+        className={
+          isActive
+            ? 'rounded-lg border border-brand-400 bg-white shadow-[0px_1px_3px_0px_rgba(0,0,0,0.06)]'
+            : 'rounded-lg border border-primary-200 bg-white'
+        }
+      >
+        <div className="flex min-h-[36px] items-stretch border-b border-primary-100">
+          <button
+            type="button"
+            aria-expanded={detailOpen}
+            aria-label={`${draft.name}. Click to ${detailOpen ? 'collapse' : 'expand'} changes.`}
+            className="flex min-w-0 flex-1 flex-col items-stretch gap-0.5 px-2.5 py-2 text-left transition-colors hover:bg-primary-50"
+            onClick={() => {
+              if (isEditing) return;
+              setDetailOpen((v) => !v);
+            }}
+          >
+            {isEditing ? (
+              <input
+                type="text"
+                autoFocus
+                className="min-w-0 rounded border border-primary-400 bg-white px-1.5 py-0.5 text-xs font-medium text-primary-800 outline-none focus:border-link-400 focus:ring-1 focus:ring-link-400"
+                value={editingName}
+                onChange={(e) => setEditingName(e.target.value)}
+                onClick={(e) => e.stopPropagation()}
+                onBlur={() => {
+                  if (editingName.trim()) renameDraft(draft.id, editingName);
+                  setEditingDraftId(null);
+                }}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') {
+                    if (editingName.trim()) renameDraft(draft.id, editingName);
+                    setEditingDraftId(null);
+                  }
+                  if (e.key === 'Escape') {
+                    setEditingDraftId(null);
+                  }
+                }}
+              />
+            ) : (
+              <span className="min-w-0 truncate text-xs font-medium text-primary-800">{draft.name}</span>
+            )}
+            <span className="truncate text-[10px] font-normal leading-tight text-primary-600">
+              {diff.length === 0 ? 'No staged changes' : `${diff.length} ${diff.length === 1 ? 'change' : 'changes'}`}
+            </span>
+          </button>
+          <div className="relative flex shrink-0 items-center border-l border-primary-100 px-1">
+            <button
+              type="button"
+              aria-label={`More actions for ${draft.name}`}
+              className="rounded p-1 text-primary-700 transition-colors hover:bg-primary-100 hover:text-primary-900"
+              onClick={(e) => {
+                e.stopPropagation();
+                setMenuOpen((v) => !v);
+              }}
+            >
+              <MoreHorizontal size={15} strokeWidth={2} aria-hidden />
+            </button>
+            {menuOpen ? (
+              <>
+                <div className="fixed inset-0 z-40" onClick={() => setMenuOpen(false)} />
+                <div className="absolute right-0 top-full z-50 mt-1 w-[180px] overflow-hidden rounded-md border border-primary-400 bg-white py-1 shadow-lg">
+                  <button
+                    type="button"
+                    className="flex w-full items-center gap-2 px-3 py-2 text-left text-xs text-primary-800 hover:bg-primary-100"
+                    onClick={startRename}
+                  >
+                    Rename
+                  </button>
+                  <a
+                    href={`${import.meta.env.BASE_URL}trust-center`}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="flex w-full items-center gap-2 px-3 py-2 text-left text-xs text-primary-800 hover:bg-primary-100"
+                    onClick={() => {
+                      setMenuOpen(false);
+                      selectDraft(draft.id);
+                      setPreviewMode('draft');
+                    }}
+                  >
+                    Open preview in new tab
+                  </a>
+                  <button
+                    type="button"
+                    className="flex w-full items-center gap-2 px-3 py-2 text-left text-xs text-red-700 hover:bg-primary-100"
+                    onClick={onDelete}
+                  >
+                    Delete draft
+                  </button>
+                </div>
+              </>
+            ) : null}
+          </div>
+        </div>
+        {detailOpen ? (
+          // Fixed height (~3 bullets tall) so the row doesn't jump as edits are added/removed.
+          // More than 3 bullets scrolls inside this body without growing the row.
+          // The body auto-scrolls to bottom on every diff change for visible edit confirmation.
+          <div ref={diffScrollRef} className="h-[84px] overflow-y-auto px-3 py-2.5">
+            {diff.length === 0 ? (
+              <p className="text-[11px] leading-snug text-primary-600">
+                Draft matches published. Edit something to stage a change.
+              </p>
+            ) : (
+              <ul className="space-y-1 text-[11px] leading-snug text-primary-700" role="list">
+                {diff.map((entry) => (
+                  <li key={entry.id} className="flex items-start gap-2">
+                    <span aria-hidden className="mt-1 h-1 w-1 shrink-0 rounded-full bg-primary-500" />
+                    <span className="min-w-0 flex-1">{entry.label}</span>
+                    <button
+                      type="button"
+                      className="shrink-0 text-[10px] font-medium text-link-400 underline-offset-2 hover:underline focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-link-400/40"
+                      title="Revert this change"
+                      aria-label={`Undo: ${entry.label}`}
+                      onClick={() => revertDraftField(entry.id)}
+                    >
+                      Undo
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </div>
+        ) : null}
+      </div>
+    </li>
   );
 }
 
@@ -494,45 +818,48 @@ function PublishedSnapshot({
   changelogNote?: string;
   isVisitorLive: boolean;
 }) {
+  const url = isVisitorLive ? 'https://trust.mediacore.com' : 'https://pr-3348.preview.chq';
+  const urlDisplay = isVisitorLive ? 'trust.mediacore.com' : 'pr-3348.preview.chq';
+  const copyLabel = isVisitorLive ? 'Copy live URL' : 'Copy pre-launch link';
+
   return (
-    <div className="space-y-2.5 px-3 py-2.5">
-      <dl className="space-y-2.5 text-xs">
-        <div className="flex items-start justify-between gap-3">
-          <dt className="shrink-0 text-primary-600">
-            {isVisitorLive ? 'Share Link' : 'Preview link'}
-          </dt>
-          <dd className="min-w-0 text-right">
-            <a
-              href={isVisitorLive ? 'https://trust.mediacore.com' : 'https://pr-3348.preview.chq'}
-              target="_blank"
-              rel="noreferrer"
-              className="text-link-400 hover:underline break-all"
+    <div>
+      {null}
+      <div className="space-y-2.5 px-3 py-2.5">
+        <dl className="space-y-2.5 text-xs">
+          <div className="flex items-start justify-between gap-3">
+            <dt className="shrink-0 text-primary-600">
+              {isVisitorLive ? 'Live URL' : 'Pre-launch link'}
+            </dt>
+            <dd className="flex min-w-0 items-center justify-end gap-1.5">
+              <a
+                href={url}
+                target="_blank"
+                rel="noreferrer"
+                className="break-all text-link-400 hover:underline"
+              >
+                {urlDisplay}
+              </a>
+              <CopyUrlButton url={url} label={copyLabel} />
+            </dd>
+          </div>
+          <div className="flex items-start justify-between gap-3">
+            <dt className="shrink-0 text-primary-600">Public view</dt>
+            <dd className="text-right font-medium text-primary-800">
+              {pub.publicView === 'modern' ? 'Modern landing' : 'Simple form'}
+            </dd>
+          </div>
+          <div className="flex items-start justify-between gap-3">
+            <dt className="shrink-0 text-primary-600">Language</dt>
+            <dd
+              className="text-right font-medium text-primary-800"
+              title={liveLocaleLabels.join(', ')}
             >
-              {isVisitorLive ? 'trust.mediacore.com' : 'pr-3348.preview.chq'}
-            </a>
-          </dd>
-        </div>
-        <div className="flex items-start justify-between gap-3">
-          <dt className="shrink-0 text-primary-600">Public view</dt>
-          <dd className="text-right font-medium text-primary-800">
-            {pub.publicView === 'modern' ? 'Modern landing' : 'Simple form'}
-          </dd>
-        </div>
-        <div className="flex items-start justify-between gap-3">
-          <dt className="shrink-0 text-primary-600">Language</dt>
-          <dd
-            className="text-right font-medium text-primary-800"
-            title={liveLocaleLabels.join(', ')}
-          >
-            {formatLanguageList(liveLocaleLabels)}
-          </dd>
-        </div>
-        <div className="flex items-start justify-between gap-3">
-          <dt className="shrink-0 text-primary-600">Go Live</dt>
-          <dd className="text-right font-medium text-primary-800">{pub.isLive ? 'On' : 'Off'}</dd>
-        </div>
-        <div className="flex items-start justify-between gap-3">
-          <dt className="shrink-0 text-primary-600">Accent</dt>
+              {formatLanguageList(liveLocaleLabels)}
+            </dd>
+          </div>
+          <div className="flex items-start justify-between gap-3">
+            <dt className="shrink-0 text-primary-600">Accent</dt>
           <dd className="flex items-center gap-2">
             <span
               className="h-5 w-5 shrink-0 rounded border border-primary-400 shadow-sm"
@@ -576,7 +903,46 @@ function PublishedSnapshot({
           <p className="text-xs leading-relaxed text-primary-700">{changelogNote}</p>
         </div>
       ) : null}
+      </div>
     </div>
+  );
+}
+
+/** Inline copy-to-clipboard icon for Live URL or Pre-launch link. Shows a hover tooltip and a brief Copied state. */
+function CopyUrlButton({ url, label }: { url: string; label: string }) {
+  const [copied, setCopied] = useState(false);
+  const onCopy = (e: ReactMouseEvent) => {
+    e.preventDefault();
+    e.stopPropagation();
+    if (typeof navigator !== 'undefined' && navigator.clipboard) {
+      navigator.clipboard.writeText(url).catch(() => {});
+    }
+    setCopied(true);
+    window.setTimeout(() => setCopied(false), 1500);
+  };
+  return (
+    <span className="group/copy-url relative inline-flex shrink-0">
+      <button
+        type="button"
+        aria-label={label}
+        onClick={onCopy}
+        className="rounded p-1 text-primary-600 transition-colors hover:bg-primary-100 hover:text-primary-900 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary-800/25"
+      >
+        <Copy size={12} strokeWidth={2} aria-hidden />
+      </button>
+      <span
+        role="tooltip"
+        className="pointer-events-none absolute right-0 top-full z-50 mt-1 hidden w-max max-w-[160px] group-hover/copy-url:block"
+      >
+        <span className="block rounded-[3px] bg-primary-900 px-2.5 py-1.5 text-[11px] font-medium leading-snug text-white">
+          {copied ? 'Copied' : label}
+        </span>
+        <span
+          className="absolute -top-[3px] right-2 h-0 w-0 border-x-[4px] border-b-[4px] border-x-transparent border-b-primary-900"
+          aria-hidden
+        />
+      </span>
+    </span>
   );
 }
 
@@ -594,6 +960,7 @@ function PublishedOverviewSection() {
   const [menuOpen, setMenuOpen] = useState(false);
   const [changelogModalOpen, setChangelogModalOpen] = useState(false);
   const [changelogDraft, setChangelogDraft] = useState('');
+  const [shareModalOpen, setShareModalOpen] = useState(false);
   const defaultTcName = formatTrustCenterName();
 
   const trustCenterTitle =
@@ -655,11 +1022,15 @@ function PublishedOverviewSection() {
                   }}
                 >
                   <span className="min-w-0 truncate text-xs font-medium text-primary-800">{trustCenterTitle}</span>
-                  {includedLanguageLabels.length > 0 ? (
-                    <span className="truncate text-[10px] font-normal leading-tight text-primary-600">
-                      {includedLanguageLabels.join(' · ')}
-                    </span>
-                  ) : null}
+                  <span className="flex items-center gap-1 truncate text-[10px] font-normal leading-tight text-primary-600">
+                    <span
+                      className={`inline-block h-1.5 w-1.5 shrink-0 rounded-full ${
+                        isVisitorLive ? 'bg-emerald-500' : 'bg-amber-500'
+                      }`}
+                      aria-hidden
+                    />
+                    {isVisitorLive ? 'Active since 8 minutes ago' : 'Pre-launch: Sharable Public Preview'}
+                  </span>
                 </button>
                 <div className="relative flex shrink-0 items-center border-l border-primary-100 px-1">
                   <button
@@ -700,9 +1071,12 @@ function PublishedOverviewSection() {
                         <button
                           type="button"
                           className="flex w-full items-center gap-2 px-3 py-2 text-left text-xs text-primary-800 hover:bg-primary-100"
-                          onClick={() => setMenuOpen(false)}
+                          onClick={() => {
+                            setMenuOpen(false);
+                            setShareModalOpen(true);
+                          }}
                         >
-                          Share link
+                          Share via invite
                         </button>
                       </div>
                     </>
@@ -782,6 +1156,8 @@ function PublishedOverviewSection() {
           </div>
         </div>
       ) : null}
+
+      {shareModalOpen ? <ShareViaInviteModal onClose={() => setShareModalOpen(false)} /> : null}
     </div>
   );
 }
@@ -1002,6 +1378,8 @@ function waitForScrollEnd(el: Element): Promise<void> {
   });
 }
 
+const HEADER_IDENTITY_IDS = new Set(['profile', 'quick-links']);
+
 const LIVE_CONTENT_ITEMS: LiveContentItem[] = [
   { id: 'profile', label: 'Company Profile', editId: 'profile', visibilityId: 'company-profile' },
   { id: 'quick-links', label: 'Quick Links', editId: 'quick-links' },
@@ -1180,7 +1558,7 @@ function PublishedContentSection() {
           onClick={() => setExpanded(!expanded)}
           className="flex h-10 w-full items-center px-5 text-left"
         >
-          <span className="min-w-0 flex-1 text-sm font-medium leading-[1.35] text-primary-700">Edit Live Content</span>
+          <span className="min-w-0 flex-1 text-sm font-medium leading-[1.35] text-primary-700">Edit Active Content</span>
           <span className="shrink-0 text-primary-500">
             {expanded ? <ChevronUp size={14} /> : <ChevronDown size={14} />}
           </span>
@@ -1191,12 +1569,41 @@ function PublishedContentSection() {
               Content below will publish live to users on save. Click edit below or hover over the section of the trust center.
             </p>
             <div>
-              {rows.map((row) => {
+              <p className="mb-1 mt-3 px-2 text-[10px] font-medium uppercase tracking-wider text-primary-500">Header and Identity</p>
+              <div className="flex h-8 items-center gap-3 px-2">
+                <span className="min-w-0 flex-1 text-xs font-medium leading-[1.35] text-primary-700">Trust Center imagery</span>
+                <span className="group/imagery-tip relative inline-flex">
+                  <span
+                    aria-label="Edit in draft"
+                    className="flex h-5 w-5 shrink-0 cursor-not-allowed items-center justify-center rounded text-primary-400"
+                  >
+                    <Pencil size={12} strokeWidth={2} aria-hidden />
+                  </span>
+                  <span
+                    role="tooltip"
+                    className="pointer-events-none absolute right-full top-1/2 z-[9999] mr-2 -translate-y-1/2 whitespace-nowrap rounded-md bg-primary-800 px-2.5 py-1.5 text-[11px] font-medium text-white opacity-0 shadow-lg transition-opacity group-hover/imagery-tip:opacity-100"
+                  >
+                    Edit in draft
+                    <span
+                      className="absolute left-full top-1/2 -translate-y-1/2 border-y-[5px] border-l-[5px] border-y-transparent border-l-primary-800"
+                      aria-hidden
+                    />
+                  </span>
+                </span>
+              </div>
+              {rows.map((row, idx) => {
+                const rowId = row.kind === 'single' ? row.item.id : row.groupKey;
+                const isIdentity = row.kind === 'single' && HEADER_IDENTITY_IDS.has(row.item.id);
+                const prevRow = idx > 0 ? rows[idx - 1] : null;
+                const prevIsIdentity = prevRow && prevRow.kind === 'single' && HEADER_IDENTITY_IDS.has(prevRow.item.id);
+                const showPageHeader = !isIdentity && (idx === 0 || prevIsIdentity);
                 if (row.kind === 'single') {
                   const editTip = `Edit ${row.item.label}`;
                   return (
-                    <div key={row.item.id} className="flex h-8 items-center gap-3 px-2">
-                      <span className="min-w-0 flex-1 text-xs font-medium leading-[1.35] text-primary-700">{row.item.label}</span>
+                    <Fragment key={row.item.id}>
+                      {showPageHeader && <p className="mb-1 mt-3 px-2 text-[10px] font-medium uppercase tracking-wider text-primary-500">Page Sections</p>}
+                      <div className="flex h-8 items-center gap-3 px-2">
+                        <span className="min-w-0 flex-1 text-xs font-medium leading-[1.35] text-primary-700">{row.item.label}</span>
                       <button
                         type="button"
                         onClick={() => focusAndEdit(row.item.editId)}
@@ -1207,6 +1614,7 @@ function PublishedContentSection() {
                         <Pencil size={12} strokeWidth={2} aria-hidden />
                       </button>
                     </div>
+                    </Fragment>
                   );
                 }
 
@@ -1217,7 +1625,9 @@ function PublishedContentSection() {
                 const menuTip = `${row.groupLabel} actions`;
                 const editLabel = `Edit ${row.groupLabel} on Page`;
                 return (
-                  <div key={row.groupKey} className="relative flex h-8 items-center gap-3 px-2">
+                  <Fragment key={row.groupKey}>
+                    {showPageHeader && <p className="mb-1 mt-3 px-2 text-[10px] font-medium uppercase tracking-wider text-primary-500">Page Sections</p>}
+                    <div className="relative flex h-8 items-center gap-3 px-2">
                     <span className="min-w-0 flex-1 text-xs font-medium leading-[1.35] text-primary-700">
                       {row.groupLabel}
                     </span>
@@ -1267,6 +1677,7 @@ function PublishedContentSection() {
                       </div>
                     ) : null}
                   </div>
+                  </Fragment>
                 );
               })}
             </div>
@@ -1858,16 +2269,17 @@ function FixedSectionTooltip({
   );
 }
 
-function FixedHeaderSections() {
-  const [quickLinksVisible, setQuickLinksVisible] = useState(true);
-  const lockedRows: { label: string; alwaysVisible: boolean }[] = [
-    { label: 'Trust Center imagery', alwaysVisible: true },
-    { label: 'Company profile', alwaysVisible: true },
-    { label: 'Quick links', alwaysVisible: false },
+function FixedHeaderSections({ sectionVisibility, onToggle }: { sectionVisibility: Record<string, boolean>; onToggle: (id: string) => void }) {
+  const quickLinksVisible = sectionVisibility['quick-links'] !== false;
+  const [copiedLabel, setCopiedLabel] = useState<string | null>(null);
+  const lockedRows: { label: string; alwaysVisible: boolean; visibilityId?: string; anchor?: string }[] = [
+    { label: 'Trust Center imagery', alwaysVisible: true, anchor: '#section-just-for-you' },
+    { label: 'Company profile', alwaysVisible: true, anchor: '#section-company-identity' },
+    { label: 'Quick links', alwaysVisible: false, visibilityId: 'quick-links', anchor: '#section-company-identity' },
   ];
   return (
     <div className="mb-1">
-      {lockedRows.map(({ label, alwaysVisible }) => {
+      {lockedRows.map(({ label, alwaysVisible, visibilityId }) => {
         const isVisible = alwaysVisible || quickLinksVisible;
         return (
           <div
@@ -1883,7 +2295,7 @@ function FixedHeaderSections() {
             ) : (
               <button
                 type="button"
-                onClick={() => setQuickLinksVisible(!quickLinksVisible)}
+                onClick={() => visibilityId ? onToggle(visibilityId) : undefined}
                 className="shrink-0 p-0.5 text-primary-700 hover:opacity-80"
                 title={isVisible ? `Hide ${label}` : `Show ${label}`}
                 aria-label={isVisible ? `Hide ${label}` : `Show ${label}`}
@@ -1898,8 +2310,32 @@ function FixedHeaderSections() {
               <span className="truncate text-xs font-medium text-primary-700">
                 {label}
               </span>
-              <span className="shrink-0 p-0.5 text-primary-500">
-                <FontAwesomeIcon icon={faLink} className="right-panel-layout-row-icon" />
+              <span className="group/copy-link relative inline-flex">
+                <button
+                  type="button"
+                  className="shrink-0 p-0.5 text-primary-500 hover:text-primary-700"
+                  aria-label={`Copy link for ${label}`}
+                  onClick={() => {
+                    const url = `${window.location.origin}${window.location.pathname}${anchor ?? ''}`;
+                    navigator.clipboard?.writeText(url).catch(() => {});
+                    setCopiedLabel(label);
+                    setTimeout(() => setCopiedLabel(null), 1500);
+                  }}
+                >
+                  <FontAwesomeIcon icon={faLink} className="right-panel-layout-row-icon" />
+                </button>
+                <span
+                  role="tooltip"
+                  className={`pointer-events-none absolute right-full top-1/2 z-[9999] mr-2 -translate-y-1/2 whitespace-nowrap rounded-md bg-primary-800 px-2.5 py-1.5 text-[11px] font-medium text-white shadow-lg transition-opacity ${
+                    copiedLabel === label ? 'opacity-100' : 'opacity-0 group-hover/copy-link:opacity-100'
+                  }`}
+                >
+                  {copiedLabel === label ? 'Copied!' : 'Copy link'}
+                  <span
+                    className="absolute left-full top-1/2 -translate-y-1/2 border-y-[5px] border-l-[5px] border-y-transparent border-l-primary-800"
+                    aria-hidden
+                  />
+                </span>
               </span>
             </div>
             <FixedSectionTooltip text="Section cannot be moved" position="left">
@@ -1974,8 +2410,9 @@ function CustomizeLayoutSection({
       </button>
       {expanded && (
         <div className="px-5 pb-4">
-          {/* Fixed header/identity sections — not draggable */}
-          <FixedHeaderSections />
+          <p className="mb-1 mt-1 px-2 text-[10px] font-medium uppercase tracking-wider text-primary-500">Header and Identity</p>
+          <FixedHeaderSections sectionVisibility={sectionVisibility} onToggle={onToggle} />
+          <p className="mb-1 mt-3 px-2 text-[10px] font-medium uppercase tracking-wider text-primary-500">Page Sections</p>
           <div
             ref={listRef}
             role="list"

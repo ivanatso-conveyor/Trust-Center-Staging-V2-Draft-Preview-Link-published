@@ -7,12 +7,10 @@
  */
 import { faPencil } from '@fortawesome/free-solid-svg-icons';
 import { FontAwesomeIcon } from '@fortawesome/react-fontawesome';
-import { Lock } from 'lucide-react';
 import type { ReactNode } from 'react';
 import type { EditableTrustSectionId } from '../../contexts/TrustCenterSectionEditContext';
 
 const OVERLAY_BG = 'rgba(71, 104, 125, 0.15)';
-const DRAFT_OVERLAY_BG = 'rgba(71, 104, 125, 0.08)';
 
 const ARIA_LABELS: Record<EditableTrustSectionId, string> = {
   banner: 'Edit Trust Center page imagery',
@@ -65,9 +63,9 @@ export default function TrustCenterEditableRegion({
   enabled,
   previewMode = 'published',
   editableInDraft: _editableInDraft = false,
-  suppressDraftLock = false,
+  suppressDraftLock: _suppressDraftLock = false,
   publishedOverlay = 'draft-an-edit',
-  draftLockedHint,
+  draftLockedHint: _draftLockedHint,
   onEditClick,
   children,
   className = '',
@@ -90,31 +88,12 @@ export default function TrustCenterEditableRegion({
     );
   }
 
-  // An ancestor region is handling the draft lock — render plain in draft so the
-  // overlays don't stack, but fall through to the normal published overlay below.
-  if (previewMode === 'draft' && suppressDraftLock) {
+  // Draft mode: preview is fully view-only. No overlay, no hover affordance.
+  // Edits flow through the right panel or via the Published tab's "Edit Live Content".
+  if (previewMode === 'draft') {
     return (
       <div data-editable-region={sectionId} className={className}>
         {children}
-      </div>
-    );
-  }
-
-  if (previewMode === 'draft') {
-    const lockLabel = draftLockedHint ?? 'Switch to Published to edit';
-    return (
-      <div data-editable-region={sectionId} className={`relative isolate group/tc-edit ${className}`.trim()}>
-        {children}
-        <div
-          className="absolute inset-0 z-10 flex cursor-not-allowed items-center justify-center opacity-0 pointer-events-none transition-opacity duration-150 motion-reduce:transition-none group-hover/tc-edit:opacity-100 group-hover/tc-edit:pointer-events-auto"
-          style={{ backgroundColor: DRAFT_OVERLAY_BG }}
-          aria-label="Editing not available in draft preview"
-        >
-          <span className="flex items-center gap-1.5 rounded-full bg-white/95 px-3 py-1.5 shadow-sm ring-1 ring-primary-400">
-            <Lock size={13} strokeWidth={2} className="text-primary-600" aria-hidden />
-            <span className="text-xs font-medium text-primary-700">{lockLabel}</span>
-          </span>
-        </div>
       </div>
     );
   }

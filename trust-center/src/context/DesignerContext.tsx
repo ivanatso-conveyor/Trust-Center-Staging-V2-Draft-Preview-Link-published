@@ -94,9 +94,11 @@ interface DesignerContextType {
   createDraft: () => void;
   renameDraft: (id: string, name: string) => void;
   deleteDraft: (id: string) => void;
-  publishActiveDraft: (changelogNote?: string) => void;
+  publishActiveDraft: (changelogNote?: string, options?: { goLive?: boolean }) => void;
   setPublishedChangelogNote: (note: string) => void;
   discardActiveDraft: () => void;
+  /** Revert a single staged change in the active draft back to its published value. Field id matches DraftDiffEntry.id. */
+  revertDraftField: (fieldId: string) => void;
   /** True when active draft presentation differs from published snapshot. */
   isActiveDraftDirty: boolean;
   /**
@@ -200,10 +202,29 @@ function replaceActiveDraftPayload(
 }
 
 function patchActiveDraft(s: DesignerState, patch: Partial<StageablePresentation>): DesignerState {
-  if (s.drafts.length === 0) {
-    return patchPublishedSnapshot(s, patch);
+  // Always-on draft mode: any stageable mutation auto-creates a draft when none exists.
+  // Replaces the prior fallback to patchPublishedSnapshot, which silently mutated published.
+  let working = s;
+  if (working.drafts.length === 0) {
+    const base = cloneStageable(working.publishedSnapshot);
+    const id = newDraftId();
+    const now = Date.now();
+    const draft: TrustCenterDraft = {
+      id,
+      editedBy: DESIGNER_DRAFT_EDITOR_DISPLAY_NAME,
+      name: formatDraftLabel(now),
+      updatedAt: now,
+      payload: base,
+    };
+    working = {
+      ...working,
+      drafts: [...working.drafts, draft],
+      activeDraftId: id,
+      previewMode: 'draft',
+      ...stageableToMirror(base),
+    };
   }
-  const active = s.drafts.find((d) => d.id === s.activeDraftId);
+  const active = working.drafts.find((d) => d.id === working.activeDraftId);
   if (!active) return s;
   const next: StageablePresentation = { ...active.payload, ...patch };
   if (patch.sectionVisibility) next.sectionVisibility = { ...patch.sectionVisibility };
@@ -218,7 +239,7 @@ function patchActiveDraft(s: DesignerState, patch: Partial<StageablePresentation
   if (patch.localeEverPublished) {
     next.localeEverPublished = { ...active.payload.localeEverPublished, ...patch.localeEverPublished };
   }
-  return replaceActiveDraftPayload(s, next);
+  return replaceActiveDraftPayload(working, next);
 }
 
 export function DesignerProvider({ children }: { children: ReactNode }) {
@@ -384,7 +405,7 @@ export function DesignerProvider({ children }: { children: ReactNode }) {
       return { ...s, drafts: remaining };
     });
 
-  const publishActiveDraft = (changelogNote?: string) =>
+  const publishActiveDraft = (changelogNote?: string, options?: { goLive?: boolean }) =>
     setState((s) => {
       if (s.drafts.length === 0) return s;
       const active = s.drafts.find((d) => d.id === s.activeDraftId);
@@ -401,6 +422,15 @@ export function DesignerProvider({ children }: { children: ReactNode }) {
         );
       }
       publishedSnapshot.localeEverPublished = mergedEver;
+      // "Publish live" forces visitor-on for any locale that has ever been live.
+      // "Publish to preview link" leaves visitor visibility untouched (uses the draft's localeLive).
+      if (options?.goLive === true) {
+        const onLive = {} as Record<PreviewLocale, boolean>;
+        for (const loc of PREVIEW_LOCALES) {
+          onLive[loc] = !!(mergedEver[loc] || active.payload.localeLive[loc]);
+        }
+        publishedSnapshot.localeLive = onLive;
+      }
       const nextNames = { ...s.publishedTrustCenterNames };
       /** Live rows show the active draft name after publish. Inactive locales keep their stored name (e.g. Future Another TC). */
       for (const loc of PREVIEW_LOCALES) {
@@ -442,6 +472,46 @@ export function DesignerProvider({ children }: { children: ReactNode }) {
       return replaceActiveDraftPayload(s, pub, true);
     });
 
+  /**
+   * Revert a single field in the active draft back to its published value.
+   * Field id format matches DraftDiffEntry.id from draftDiff.ts.
+   */
+  const revertDraftField = (fieldId: string) =>
+    setState((s) => {
+      if (s.drafts.length === 0) return s;
+      const active = s.drafts.find((d) => d.id === s.activeDraftId);
+      if (!active) return s;
+      const pub = s.publishedSnapshot;
+
+      if (fieldId === 'publicView') return patchActiveDraft(s, { publicView: pub.publicView });
+      if (fieldId === 'isLive') return patchActiveDraft(s, { isLive: pub.isLive });
+      if (fieldId === 'accentColor') return patchActiveDraft(s, { accentColor: pub.accentColor });
+      if (fieldId === 'primaryColor') return patchActiveDraft(s, { primaryColor: pub.primaryColor });
+      if (fieldId === 'fontFamily') return patchActiveDraft(s, { fontFamily: pub.fontFamily });
+      if (fieldId === 'sectionOrder') return patchActiveDraft(s, { sectionOrder: [...pub.sectionOrder] });
+      if (fieldId === 'sectionVisibility') {
+        return patchActiveDraft(s, { sectionVisibility: { ...pub.sectionVisibility } });
+      }
+      if (fieldId === 'imagery') {
+        return patchActiveDraft(s, { savedTrustCenterImagery: pub.savedTrustCenterImagery });
+      }
+      if (fieldId.startsWith('localeLive:')) {
+        const locale = fieldId.slice('localeLive:'.length) as PreviewLocale;
+        return patchActiveDraft(s, {
+          localeLive: { ...active.payload.localeLive, [locale]: !!pub.localeLive[locale] },
+        });
+      }
+      if (fieldId.startsWith('aiAgent:')) {
+        const flag = fieldId.slice('aiAgent:'.length);
+        const next = { ...active.payload.savedAiAgentConfig };
+        if (flag === 'askAiEnabled') next.askAiEnabled = pub.savedAiAgentConfig.askAiEnabled;
+        else if (flag === 'surfaceDocuments') next.surfaceDocuments = pub.savedAiAgentConfig.surfaceDocuments;
+        else if (flag === 'allowQuestionnaire') next.allowQuestionnaire = pub.savedAiAgentConfig.allowQuestionnaire;
+        return patchActiveDraft(s, { savedAiAgentConfig: next });
+      }
+      return s;
+    });
+
   return (
     <DesignerContext.Provider
       value={{
@@ -470,6 +540,7 @@ export function DesignerProvider({ children }: { children: ReactNode }) {
         deleteDraft,
         publishActiveDraft,
         discardActiveDraft,
+        revertDraftField,
         isActiveDraftDirty,
         registerOpenDraftWorkspaceHandler,
         openDraftWorkspaceFromPublishedPreview,

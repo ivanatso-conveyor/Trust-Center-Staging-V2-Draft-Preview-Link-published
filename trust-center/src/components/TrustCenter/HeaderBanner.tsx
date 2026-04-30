@@ -21,6 +21,7 @@ export default function HeaderBanner({ savedTrustCenterImageryOverride }: Header
       enabled={enabled}
       previewMode={previewMode}
       editableInDraft
+      publishedOverlay="none"
       onEditClick={onSectionEdit}
       className="h-[200px] w-full"
     >

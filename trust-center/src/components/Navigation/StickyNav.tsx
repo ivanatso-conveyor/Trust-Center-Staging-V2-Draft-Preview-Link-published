@@ -48,6 +48,7 @@ export default function StickyNav({
         sectionId="nav-brand"
         enabled={sectionEditEnabled}
         previewMode={previewMode}
+        publishedOverlay="none"
         onEditClick={onSectionEdit}
         className="shrink-0 rounded-md"
       >
